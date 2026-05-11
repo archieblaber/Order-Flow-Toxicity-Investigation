@@ -149,7 +149,6 @@ class SessionState:
         self.duration = max(1.0, float(endtime - starttime))
 
         self.base_fundamental = float(params.get('base_fundamental', 100.0))
-        self.fundamental_drift = float(params.get('fundamental_drift', 0.0))
         self.markout_horizon = float(params.get('markout_horizon', 30.0))
         self.midprice_window = int(params.get('midprice_window', 50))
         self.ofi_window = int(params.get('ofi_window', 40))
@@ -186,7 +185,7 @@ class SessionState:
 
     def true_value_at(self, time):
         """Latent fundamental value at time."""
-        value = self.base_fundamental + self.fundamental_drift * max(0.0, time - self.starttime)
+        value = self.base_fundamental
         for event in self.fundamental_events:
             if time >= event['time']:
                 value += event['delta']
