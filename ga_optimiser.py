@@ -3,10 +3,24 @@ import random
 from pathlib import Path
 
 from BSE import market_session
+from fundamental_schedules import DEFAULT_FUNDAMENTAL_JUMPS, build_value_linked_order_schedule, compose_jump_schedule
 
 
 RESULTS_DIR = Path("experiment_results")
 RESULTS_DIR.mkdir(exist_ok=True)
+
+EXPERIMENT_SESSION_SECONDS = 6.0 * 60.0 * 60.0
+EXPERIMENT_TOTAL_BACKGROUND_TRADERS = 30
+EXPERIMENT_ORDER_INTERVAL = 10
+EXPERIMENT_JUMP_EVENTS = compose_jump_schedule(DEFAULT_FUNDAMENTAL_JUMPS)
+
+
+BENCHMARK_INF_COUNTS = list(range(11))
+BENCHMARK_SIGNAL_CORRECTNESS = 1.00
+BENCHMARK_SIGNAL_LEAD_TIME = 240.0
+BENCHMARK_EDGE_THRESHOLD = 2.0
+BENCHMARK_TAKE_THRESHOLD = 2.0
+BENCHMARK_PARTICIPATION_RATE = 1.0
 
 
 def build_background_spec(count):
@@ -28,60 +42,35 @@ def build_trader_specs(inf_count, total_background_traders, inf_params, ammg_par
     buyer_count = background_count // 2
     seller_count = background_count - buyer_count
 
-    return {
-        "buyers": build_background_spec(buyer_count),
-        "sellers": build_background_spec(seller_count),
-        "informedtraders": [("INF", inf_count, inf_params)] if inf_count > 0 else [],
-        "proptraders": [("AMMG", 1, ammg_params)]
-    }
+    return {"buyers": build_background_spec(buyer_count), "sellers": build_background_spec(seller_count), "informedtraders": [("INF", inf_count, inf_params)] if inf_count > 0 else [], "proptraders": [("AMMG", 1, ammg_params)]}
 
 
 def session_params():
-    return {
-        "base_fundamental": 100,
-        "fundamental_jumps": [
-            {"time": 0.30, "delta": 8},
-            {"time": 0.65, "delta": -10}
-        ],
-        "markout_horizon": 60.0,
-        "midprice_window": 60,
-        "ofi_window": 40,
-        "toxicity_window": 30
-    }
+    return {"base_fundamental": 100, "fundamental_jumps": EXPERIMENT_JUMP_EVENTS, "markout_horizon": 60.0, "midprice_window": 60, "ofi_window": 40, "toxicity_window": 30, "public_price_fallback": "last_public", "public_price_anchor": 100.0}
 
 
 def inf_params():
-    return {
-        "signal_correctness": 0.85,
-        "signal_lead_time": 120.0,
-        "edge_threshold": 2.0,
-        "take_threshold": 1.0,
-        "participation_rate": 0.85,
-        "max_position": 8,
-        "trade_size": 1
-    }
+    return {"signal_correctness": BENCHMARK_SIGNAL_CORRECTNESS, "signal_lead_time": BENCHMARK_SIGNAL_LEAD_TIME, "edge_threshold": BENCHMARK_EDGE_THRESHOLD, "take_threshold": BENCHMARK_TAKE_THRESHOLD, "participation_rate": BENCHMARK_PARTICIPATION_RATE, "max_position": 16, "trade_size": 2}
+
+
+def order_schedule(session_seconds):
+    return build_value_linked_order_schedule(
+        session_seconds,
+        EXPERIMENT_ORDER_INTERVAL,
+        EXPERIMENT_JUMP_EVENTS,
+        response_delay=30.0,
+        response_horizon=180.0,
+        pass_through=1.0,
+    )
 
 
 def random_candidate():
-    return {
-        "base_spread": random.uniform(4.0, 10.0),
-        "inventory_limit": 8,
-        "inventory_skew": random.uniform(0.5, 2.0),
-        "inventory_spread_weight": random.uniform(0.25, 1.50),
-        "alpha_weight": random.uniform(0.1, 0.8),
-        "volatility_weight": random.uniform(0.5, 2.0),
-        "toxicity_weight": random.uniform(0.5, 2.5),
-        "one_sided_inventory_frac": random.uniform(0.50, 0.95),
-        "toxicity_withdraw_threshold": random.uniform(0.75, 3.0),
-        "skew_ticks": random.uniform(1.0, 4.0)
-    }
+    return {"base_spread": random.uniform(4.0, 10.0), "inventory_limit": 8, "inventory_skew": random.uniform(0.5, 2.0), "inventory_spread_weight": random.uniform(0.25, 1.50), "alpha_weight": random.uniform(0.1, 0.8), "volatility_weight": random.uniform(0.5, 2.0), "toxicity_weight": random.uniform(0.5, 2.5), "one_sided_inventory_frac": random.uniform(0.50, 0.95), "toxicity_withdraw_threshold": random.uniform(0.75, 3.0), "skew_ticks": random.uniform(1.0, 4.0)}
 
 
 def mutate(candidate):
     child = candidate.copy()
-    for key in ["base_spread", "inventory_skew", "inventory_spread_weight",
-                "alpha_weight", "volatility_weight", "toxicity_weight",
-                "one_sided_inventory_frac", "toxicity_withdraw_threshold", "skew_ticks"]:
+    for key in ["base_spread", "inventory_skew", "inventory_spread_weight", "alpha_weight", "volatility_weight", "toxicity_weight", "one_sided_inventory_frac", "toxicity_withdraw_threshold", "skew_ticks"]:
         if random.random() < 0.35:
             child[key] += random.gauss(0.0, 0.25)
 
@@ -98,20 +87,11 @@ def mutate(candidate):
 
 
 def crossover(parent_a, parent_b):
-    return {
-        key: parent_a[key] if random.random() < 0.5 else parent_b[key]
-        for key in parent_a
-    }
+    return {key: parent_a[key] if random.random() < 0.5 else parent_b[key] for key in parent_a}
 
 
 def evaluate_candidate(candidate, total_background_traders, inf_counts, seeds):
-    dump_flags = {
-        "dump_blotters": False,
-        "dump_lobs": False,
-        "dump_strats": False,
-        "dump_avgbals": False,
-        "dump_tape": False
-    }
+    dump_flags = {"dump_blotters": False, "dump_lobs": False, "dump_avgbals": False, "dump_tape": False}
 
     wealths = []
     drawdowns = []
@@ -125,14 +105,9 @@ def evaluate_candidate(candidate, total_background_traders, inf_counts, seeds):
             metrics = market_session(
                 f"tune_AMMG_inf{inf_count:02d}_seed{seed:03d}",
                 0.0,
-                60.0 * 60.0 * 24,
+                EXPERIMENT_SESSION_SECONDS,
                 traders_spec,
-                {
-                    "sup": [{"from": 0.0, "to": 60.0 * 60.0 * 24, "ranges": [(75, 110)], "stepmode": "random"}],
-                    "dem": [{"from": 0.0, "to": 60.0 * 60.0 * 24, "ranges": [(125, 90)], "stepmode": "random"}],
-                    "interval": 10,
-                    "timemode": "drip-poisson"
-                },
+                order_schedule(EXPERIMENT_SESSION_SECONDS),
                 dump_flags,
                 False,
                 session_params=session_params()
@@ -149,18 +124,12 @@ def evaluate_candidate(candidate, total_background_traders, inf_counts, seeds):
     avg_markout = sum(markouts) / float(len(markouts))
     fitness = avg_wealth - (0.5 * avg_drawdown) - (0.2 * avg_inventory_var) - avg_markout
 
-    return {
-        "fitness": fitness,
-        "avg_wealth": avg_wealth,
-        "avg_drawdown": avg_drawdown,
-        "avg_inventory_variance": avg_inventory_var,
-        "avg_markout": avg_markout
-    }
+    return {"fitness": fitness, "avg_wealth": avg_wealth, "avg_drawdown": avg_drawdown, "avg_inventory_variance": avg_inventory_var, "avg_markout": avg_markout}
 
 
-def run_optimizer():
-    total_background_traders = 30
-    inf_counts = [0, 6, 12]
+def run_optimiser():
+    total_background_traders = EXPERIMENT_TOTAL_BACKGROUND_TRADERS
+    inf_counts = BENCHMARK_INF_COUNTS
     seeds = range(3)
     population_size = 6
     generations = 4
@@ -207,4 +176,4 @@ def run_optimizer():
 
 
 if __name__ == "__main__":
-    run_optimizer()
+    run_optimiser()
